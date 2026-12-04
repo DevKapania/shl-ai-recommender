@@ -1,11 +1,6 @@
-"""Hybrid retrieval over the catalog: BM25 (lexical) + dense embeddings, fused with RRF.
+"""Hybrid search over the catalog: BM25 + embeddings, merged with reciprocal rank fusion.
 
-Why hybrid: catalog names are full of exact tokens ("SQL", ".NET", "OPQ32r") that BM25
-matches perfectly, while intent-style queries ("re-skill a sales org") need semantic
-matching. Reciprocal Rank Fusion combines both without score calibration.
-
-The corpus is ~400 items, so dense search is a brute-force cosine over a numpy matrix;
-a vector DB (FAISS/Chroma) would add a dependency without any speed-up at this size.
+Catalog is small (~400 items) so dense search is just a numpy dot product.
 """
 from __future__ import annotations
 
@@ -86,7 +81,7 @@ class HybridRetriever:
             return np.load(path)
         try:
             emb = self._embed(texts)
-        except Exception as exc:  # network / auth problems -> degrade to BM25 only
+        except Exception as exc:  # no network / bad key -> BM25 only
             log.warning("Embedding failed, falling back to BM25 only: %s", exc)
             return None
         config.CACHE_DIR.mkdir(parents=True, exist_ok=True)

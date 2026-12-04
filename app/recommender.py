@@ -1,8 +1,6 @@
-"""Conversational recommender: plan (LLM) -> retrieve (hybrid) -> select (LLM, grounded).
+"""Chat flow: plan (LLM) -> retrieve -> select (LLM).
 
-Every recommended item is validated against the catalog by id, so the model can rank and
-explain but cannot hallucinate an assessment. Without an API key the service still works
-in a retrieval-only mode (BM25 over the user's turns).
+Selected ids are checked against the catalog. Without an API key it falls back to BM25 only.
 """
 from __future__ import annotations
 
@@ -68,7 +66,7 @@ class Recommender:
             return self._retrieval_only(req)
         try:
             return self._chat_llm(req)
-        except Exception as exc:  # LLM outage should not take the API down
+        except Exception as exc:  # don't fail the request if the LLM call fails
             log.exception("LLM pipeline failed, using retrieval-only fallback: %s", exc)
             return self._retrieval_only(req)
 

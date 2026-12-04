@@ -21,8 +21,7 @@ class Assessment(BaseModel):
 class Message(BaseModel):
     role: Literal["user", "assistant"]
     content: str
-    # Assistant turns may echo back the shortlist they returned, so the agent can
-    # refine it ("drop X", "add Docker") instead of starting over. The API is stateless.
+    # previous shortlist, so the next turn can edit it
     recommendations: list[Assessment] | None = None
 
 

@@ -44,5 +44,5 @@ def chat(request: ChatRequest) -> ChatResponse:
 
 @app.get("/search", response_model=list[Assessment])
 def search(q: str = Query(..., min_length=2), k: int = Query(10, ge=1, le=30)) -> list[Assessment]:
-    """Stateless retrieval endpoint (no LLM) — handy for debugging retrieval quality."""
+    """Retrieval only, no LLM. Useful for debugging."""
     return [it.to_assessment() for it in get_recommender().retriever.search(q, k=k)]
