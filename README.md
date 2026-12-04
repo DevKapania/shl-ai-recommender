@@ -1,46 +1,36 @@
 # SHL Assessment Recommender
 
-A conversational **RAG agent** that turns a hiring brief ("senior Java backend engineer, 45 minutes max") into a grounded shortlist of SHL assessments, and refines it over multiple turns ("drop REST, add Docker").
+Chat API that recommends SHL assessments for a hiring need. You describe the role ("senior Java backend dev, max 60 min of testing") and it returns a shortlist from the SHL catalog, which you can then refine over a few turns ("drop REST, add Docker").
 
-**Stack:** FastAPI · OpenAI (`gpt-4.1-mini`, `text-embedding-3-small`) · BM25 · numpy · Pydantic v2 · Docker · GitHub Actions
-
----
+Built with FastAPI, OpenAI (gpt-4.1-mini + text-embedding-3-small), BM25 and numpy.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    U[User turn + history] --> P[Plan LLM<br/>action, search queries,<br/>filters, items to drop]
-    P -->|refuse| R[Refusal]
-    P --> H[Hybrid retriever]
-    subgraph H[Hybrid retriever]
-      B[BM25] --> F[RRF fusion]
-      D[Dense cosine] --> F
-      F --> X[Hard filters<br/>duration, level, language]
-    end
-    X --> S[Select LLM<br/>ranks + explains<br/>using candidate ids only]
-    S --> V[Id validation<br/>against catalog]
-    V --> O[answer, recommendations,<br/>end_of_conversation]
+    U[message + history] --> P[plan step - LLM]
+    P --> R[retrieval: BM25 + embeddings, merged with RRF]
+    R --> F[filters: duration, level, language]
+    F --> S[select step - LLM picks from candidates]
+    S --> O[answer + recommendations]
 ```
 
-1. **Plan.** An LLM call reads the conversation and current shortlist and returns JSON: whether to *clarify*, *recommend*, *answer* a question, or *refuse* an off-topic request, plus 1–5 catalog search queries and any hard constraints.
-2. **Retrieve.** Every query runs through **BM25** (exact tokens such as `SQL`, `.NET`, `OPQ32r`) and **dense embeddings** (intent such as "re-skill a sales team"). Rankings are merged with **Reciprocal Rank Fusion** and then filtered by duration, job level, language and remote availability.
-3. **Select.** A second LLM call picks and orders up to 10 items **from the candidate list only**, and writes the explanation.
-4. **Ground.** Returned ids are checked against the catalog, so the model can't recommend an assessment that doesn't exist.
+1. **Plan:** the LLM reads the conversation and decides whether to ask a question, recommend, answer, or refuse (off-topic). It also writes a few search queries and pulls out constraints like a time limit.
+2. **Retrieve:** each query runs through BM25 and embedding search. The two rankings are merged with reciprocal rank fusion. BM25 handles exact names like "SQL" or "OPQ32r"; embeddings handle vaguer queries like "reskilling a sales team".
+3. **Select:** the LLM picks up to 10 items from the retrieved candidates and explains the choice. Every returned id is checked against the catalog, so it can only recommend real assessments.
 
-Design choices:
-- **No vector DB.** The catalog has 377 items, so brute-force cosine over a cached numpy matrix takes well under a millisecond. FAISS or Chroma would only add a dependency.
-- **The API is stateless.** Clients send `history`. Assistant turns can carry their `recommendations`, which lets the agent edit the current shortlist instead of rebuilding it.
-- **Graceful degradation.** With no API key, or during an LLM outage, `/chat` falls back to BM25 retrieval only, so the service never returns a 500 because of the model.
-- **Embedding cache.** Catalog embeddings are computed once and cached in `.cache/`, keyed by a hash of the catalog text and the model name.
+Notes:
+- The catalog is only 377 items, so I didn't use a vector DB. Embeddings are a numpy matrix cached in `.cache/`.
+- The API is stateless. The client sends the history, and assistant turns can include their previous recommendations so the next turn can edit that list.
+- If there's no API key, or the LLM call fails, `/chat` falls back to plain BM25 results.
 
-## API
+## Endpoints
 
-| Method | Path | Purpose |
+| Method | Path | |
 |---|---|---|
-| `POST` | `/chat` | Conversational recommendation |
-| `GET` | `/search?q=...&k=10` | Retrieval only, no LLM (for debugging retrieval) |
-| `GET` | `/health` | Status, catalog size, whether the LLM is enabled |
+| POST | `/chat` | main endpoint |
+| GET | `/search?q=...&k=10` | retrieval only, useful for debugging |
+| GET | `/health` | status + catalog size |
 
 ```bash
 curl -X POST localhost:8000/chat -H "Content-Type: application/json" -d '{
@@ -49,59 +39,65 @@ curl -X POST localhost:8000/chat -H "Content-Type: application/json" -d '{
 }'
 ```
 
+Response shape:
+
 ```json
 {
-  "answer": "For a senior backend IC: advanced Java, Spring and SQL knowledge tests, plus Verify G+ for reasoning...",
+  "answer": "...",
   "recommendations": [
-    {"name": "Core Java (Advanced Level) (New)", "url": "https://www.shl.com/products/product-catalog/view/core-java-advanced-level-new/",
-     "test_type": "K", "keys": ["Knowledge & Skills"], "duration": "13 minutes", "languages": ["English (USA)"]}
+    {"name": "Core Java (Advanced Level) (New)", "url": "https://www.shl.com/...", "test_type": "K", "duration": "13 minutes"}
   ],
   "end_of_conversation": false
 }
 ```
 
-## Run
+## Running it
 
 ```bash
-cp .env.example .env          # add OPENAI_API_KEY (optional; without it: retrieval-only mode)
+cp .env.example .env    # add OPENAI_API_KEY
 pip install -r requirements.txt
-uvicorn app.main:app --reload # http://localhost:8000/docs
-# or
-docker build -t shl-recommender . && docker run -p 8000:8000 --env-file .env shl-recommender
+uvicorn app.main:app --reload
+```
+
+or with Docker:
+
+```bash
+docker build -t shl-recommender .
+docker run -p 8000:8000 --env-file .env shl-recommender
 ```
 
 ## Evaluation
 
-`conversations/C1–C10` are reference multi-turn dialogues with expert shortlists. `eval/evaluate.py` replays each user turn through the agent and compares the final shortlist with the reference one:
+`conversations/` has 10 sample multi-turn conversations with expected final shortlists. `eval/evaluate.py` replays the user turns and compares the final shortlist with the expected one (recall@10, precision@10, and whether `end_of_conversation` matches).
 
 ```bash
 python -m eval.evaluate
 ```
 
-| Metric | Meaning | Score |
+| Recall@10 | Precision@10 | EoC match |
 |---|---|---|
-| Recall@10 | Share of the reference assessments that the agent returned | _run and fill in_ |
-| Precision@10 | Share of the agent's returned assessments that are in the reference | _run and fill in_ |
-| EoC match | `end_of_conversation` on the last turn matches the reference | _run and fill in_ |
+| TBD | TBD | TBD |
 
 ## Tests
 
 ```bash
-pytest -q     # offline: catalog parsing, BM25, filters, fallback mode, API
+pytest -q
 ```
 
-## Project layout
+They run offline (no API key needed).
+
+## Layout
 
 ```
 app/
-  main.py         FastAPI routes
-  recommender.py  plan -> retrieve -> select pipeline, fallback mode
-  retriever.py    BM25 + dense + RRF, filters, embedding cache
-  catalog.py      catalog loading/normalisation, SHL test-type codes
-  prompts.py      LLM prompt templates
-  models.py       Pydantic schemas
-eval/evaluate.py  replay-based evaluation on reference conversations
-tests/            offline unit + API tests
-data/             scraped SHL product catalog (377 items)
-conversations/    reference dialogues
+  main.py         routes
+  recommender.py  plan -> retrieve -> select
+  retriever.py    BM25 + embeddings + RRF, filters
+  catalog.py      loads and cleans the catalog
+  prompts.py      prompt templates
+  models.py       pydantic models
+eval/             evaluation script
+tests/
+data/             scraped SHL catalog
+conversations/    sample conversations
 ```
